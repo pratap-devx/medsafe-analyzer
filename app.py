@@ -1,4 +1,5 @@
 import os
+import time
 import json
 import fitz  # PyMuPDF
 from PIL import Image
@@ -63,16 +64,37 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
             else:
                 contents.append(Image.open(BytesIO(file_bytes)))
 
-    response = client.models.generate_content(
-        model="gemini-3.8-flash",
-        contents=contents,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=SafetyReport,
-            temperature=0.1,
-        ),
-    )
-    return SafetyReport(**json.loads(response.text))
+    models_to_try = [
+        "gemini-3.8-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+        "gemini-3.8-pro"
+    ]
+    last_error = None
+
+    for model_name in models_to_try:
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=contents,
+                    config=types.GenerateContentConfig(
+                        response_mime_type="application/json",
+                        response_schema=SafetyReport,
+                        temperature=0.1,
+                    ),
+                )
+                return SafetyReport(**json.loads(response.text))
+            except Exception as err:
+                last_error = err
+                err_str = str(err)
+                # Retry or fall back on temporary overload (503) or model deprecation (404)
+                if any(code in err_str for code in ["503", "UNAVAILABLE", "429", "404", "NOT_FOUND"]):
+                    time.sleep(2)
+                    continue
+                raise err
+
+    raise last_error
 
 # 3. Streamlit User Interface
 st.set_page_config(page_title="MedSafe Analyzer", page_icon="💊", layout="wide")
@@ -117,7 +139,7 @@ if st.button("Analyze Prescription", type="primary", use_container_width=True):
     elif not text_input.strip() and not uploaded_files:
         st.warning("Please enter at least one medicine or upload a file.")
     else:
-        with st.spinner("Analyzing medicines and safety risks..."):
+        with st.spinner("Analyzing medicines and safety risks (automatically switching servers if busy)..."):
             try:
                 report = analyze_prescription(api_key, text_input, uploaded_files)
 
