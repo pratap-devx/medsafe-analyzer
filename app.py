@@ -88,7 +88,6 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
             except Exception as err:
                 last_error = err
                 err_str = str(err)
-                # Retry or fall back on temporary overload (503) or model deprecation (404)
                 if any(code in err_str for code in ["503", "UNAVAILABLE", "429", "404", "NOT_FOUND"]):
                     time.sleep(2)
                     continue
@@ -105,14 +104,12 @@ st.markdown(
     "**drug interactions**, **duplicate ingredients**, and **dosage warnings**."
 )
 
+# Automatically pull API key from Streamlit Secrets
+api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
+
 with st.sidebar:
-    st.header("Configuration")
-    api_key = st.text_input(
-        "Enter Gemini API Key",
-        type="password",
-        value=os.getenv("GEMINI_API_KEY", "")
-    )
-    st.info("Get a free API key from Google AI Studio.")
+    st.header("About MedSafe")
+    st.info("AI-powered checker for drug interactions, duplicate active ingredients, and dosage warnings.")
     st.warning(
         "**Medical Disclaimer:** For informational purposes only. "
         "Always consult a doctor or pharmacist before changing medications."
@@ -135,11 +132,11 @@ with col2:
 
 if st.button("Analyze Prescription", type="primary", use_container_width=True):
     if not api_key:
-        st.error("Please enter your Gemini API Key in the sidebar.")
+        st.error("Server configuration error: API key is not set in Streamlit Secrets.")
     elif not text_input.strip() and not uploaded_files:
         st.warning("Please enter at least one medicine or upload a file.")
     else:
-        with st.spinner("Analyzing medicines and safety risks (automatically switching servers if busy)..."):
+        with st.spinner("Analyzing medicines and safety risks..."):
             try:
                 report = analyze_prescription(api_key, text_input, uploaded_files)
 
