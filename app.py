@@ -64,7 +64,7 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
                 contents.append(Image.open(BytesIO(file_bytes)))
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.8-flash",
         contents=contents,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
