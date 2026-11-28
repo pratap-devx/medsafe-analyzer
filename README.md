@@ -1,2 +1,1 @@
-# Python-Programs
-My Python programming practice and projects
+AI-powered prescription checker for drug interactions, duplicate ingredients, and dosage warnings.
