@@ -98,6 +98,17 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
 # 3. Streamlit User Interface
 st.set_page_config(page_title="MedSafe Analyzer", page_icon="💊", layout="wide")
 
+hide_streamlit_style = """
+    <style>
+        #MainMenu {visibility: hidden;}
+        footer {visibility: hidden;}
+        header {visibility: hidden;}
+        .stDeployButton {display: none;}
+        [data-testid="stToolbar"] {visibility: hidden;}
+    </style>
+"""
+st.markdown(hide_streamlit_style, unsafe_allow_html=True)
+
 st.title("💊 MedSafe: Prescription & Drug Interaction Checker")
 st.markdown(
     "Upload a prescription (Image/PDF) or type your medicines below to check for "
