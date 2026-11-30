@@ -13,21 +13,38 @@ from google.genai import types
 # 1. Define Structured Output Schema
 class MedicineDetail(BaseModel):
     brand_or_written_name: str = Field(description="Name as written in the prescription")
-    active_ingredients: List[str] = Field(description="Generic active ingredients")
+    generic_jan_aushadhi_name: str = Field(
+        description="Exact generic chemical composition and strength for Jan Aushadhi comparison (e.g., Paracetamol 650 mg)"
+    )
     prescribed_dosage: str = Field(description="Dosage, frequency, and route")
-    plain_language_purpose: str = Field(description="Simple explanation of what it does")
+    plain_language_purpose: str = Field(description="Simple explanation of what it does in the requested language")
+
+class PillScheduleItem(BaseModel):
+    medicine_name: str = Field(description="Brand and generic name of the medicine")
+    morning: str = Field(description="Morning dose & timing (e.g., '1 tab (8:00 AM)' or '-')")
+    afternoon: str = Field(description="Afternoon dose & timing (e.g., '1 tab (2:00 PM)' or '-')")
+    night: str = Field(description="Night dose & timing (e.g., '1 tab (9:00 PM)' or '-')")
+    food_and_spacing_note: str = Field(
+        description="Before/After food instruction and spacing gap if it conflicts with another medicine in the prescription"
+    )
 
 class DrugInteraction(BaseModel):
     drugs_involved: List[str] = Field(description="The two or more drugs interacting")
     severity: str = Field(description="Severe, Moderate, or Minor")
-    explanation: str = Field(description="Plain-language explanation of the risk")
+    explanation: str = Field(description="Plain-language explanation of the risk in the requested language")
 
 class SafetyReport(BaseModel):
-    extracted_medicines: List[MedicineDetail]
+    patient_summary: str = Field(description="Warm, clear overall summary in the user's selected language")
+    patient_context_alerts: List[str] = Field(
+        description="Specific warnings based on patient's Age, Allergies, or Pregnancy/Breastfeeding status"
+    )
     drug_interactions: List[DrugInteraction]
-    duplicate_ingredients: List[str] = Field(description="Warnings for duplicate ingredients")
+    duplicate_ingredients: List[str] = Field(description="Warnings for duplicate active ingredients")
     dosage_warnings: List[str] = Field(description="Warnings for dosage or timing issues")
-    patient_summary: str = Field(description="A warm, clear summary for the patient")
+    daily_pill_schedule: List[PillScheduleItem] = Field(
+        description="Structured daily timetable converting shorthand like 1-0-1 or SOS with proper spacing"
+    )
+    extracted_medicines: List[MedicineDetail]
 
 # 2. Helper Functions
 def extract_images_from_pdf(pdf_bytes: bytes) -> List[Image.Image]:
@@ -40,17 +57,36 @@ def extract_images_from_pdf(pdf_bytes: bytes) -> List[Image.Image]:
         images.append(img)
     return images
 
-def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> SafetyReport:
+def analyze_prescription(
+    api_key: str,
+    language: str,
+    age: int,
+    allergies: str,
+    pregnancy_status: str,
+    text_input: str,
+    uploaded_files,
+    camera_photo
+) -> SafetyReport:
     client = genai.Client(api_key=api_key)
     contents = []
-    prompt = (
-        "You are an expert clinical pharmacist assistant. Analyze the prescription:\n"
-        "1. Extract every medicine, active ingredients, and plain-language purpose.\n"
-        "2. Check for harmful drug-drug interactions.\n"
-        "3. Flag any duplicate active ingredients across different brands.\n"
-        "4. Flag any dosage warnings or timing conflicts.\n"
-        "5. Provide a clear, empathetic summary for the patient."
-    )
+
+    allergy_text = allergies.strip() if allergies.strip() else "None reported"
+
+    prompt = f"""
+You are an expert clinical pharmacist assistant in India. Analyze the prescription carefully and respond entirely in **{language}** (keep medicine brand names and exact generic chemical salt names readable in English alongside the {language} explanation so pharmacists can read them).
+
+Patient Profile Context:
+- Age: {age} years
+- Known Allergies: {allergy_text}
+- Pregnancy / Breastfeeding Status: {pregnancy_status}
+
+Tasks:
+1. **Prescription & Drug Interaction Checker**: Extract all medicines, identify severe/moderate/minor drug-drug interactions, flag duplicate active ingredients across different Indian brands, and flag excessive dosages.
+2. **Patient Context Safety Check**: Check every medicine against the patient's Age ({age} yrs — flag pediatric or geriatric risks), Known Allergies ({allergy_text}), and Pregnancy/Breastfeeding status ({pregnancy_status}). Put any matches or warnings in `patient_context_alerts`.
+3. **Daily Pill Schedule & Timing Chart**: Convert prescription shorthand (such as 1-0-1, 1-1-1, 0-0-1, OD, BD, TDS, SOS) into a clear Morning, Afternoon, and Night schedule. Specify Before Food / After Food, and **automatically space out** medicines that interact if taken at the exact same minute (for example, spacing antacids/calcium/iron at least 2 hours apart from antibiotics or thyroid medication).
+4. **Generic Medicine & Jan Aushadhi Alternatives**: For every prescribed brand, provide the exact generic chemical salt composition and strength (e.g., for 'Dolo 650', output 'Paracetamol 650 mg (Available at Jan Aushadhi Kendra)').
+5. **Plain-Language Summary**: Write an empathetic, easy-to-understand summary for the patient in **{language}**.
+"""
     contents.append(prompt)
 
     if text_input.strip():
@@ -63,6 +99,9 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
                 contents.extend(extract_images_from_pdf(file_bytes))
             else:
                 contents.append(Image.open(BytesIO(file_bytes)))
+
+    if camera_photo is not None:
+        contents.append(Image.open(BytesIO(camera_photo.getvalue())))
 
     models_to_try = [
         "gemini-3.8-flash-lite",
@@ -98,66 +137,127 @@ def analyze_prescription(api_key: str, text_input: str, uploaded_files) -> Safet
 # 3. Streamlit User Interface
 st.set_page_config(page_title="MedSafe Analyzer", page_icon="💊", layout="wide")
 
-hide_streamlit_style = """
-    <style>
-        #MainMenu {visibility: hidden;}
-        footer {visibility: hidden;}
-        header {visibility: hidden;}
-        .stDeployButton {display: none;}
-        [data-testid="stToolbar"] {visibility: hidden;}
-    </style>
-"""
-st.markdown(hide_streamlit_style, unsafe_allow_html=True)
-
-st.title("💊 MedSafe: Prescription & Drug Interaction Checker")
+st.title("💊 MedSafe: Prescription & Drug Safety Assistant")
 st.markdown(
-    "Upload a prescription (Image/PDF) or type your medicines below to check for "
-    "**drug interactions**, **duplicate ingredients**, and **dosage warnings**."
+    "Check **drug interactions**, generate a **daily pill schedule**, find **Jan Aushadhi generic equivalents**, "
+    "and verify safety based on **age, allergies, and pregnancy status**."
 )
 
 # Automatically pull API key from Streamlit Secrets
 api_key = os.getenv("GEMINI_API_KEY") or st.secrets.get("GEMINI_API_KEY", "")
 
+# Sidebar: Patient Context Filters (Items 4 & 5)
 with st.sidebar:
-    st.header("About MedSafe")
-    st.info("AI-powered checker for drug interactions, duplicate active ingredients, and dosage warnings.")
+    st.header("🧑‍⚕️ Patient Context Filters")
+    st.caption("Optional details to personalize dosage & safety checks:")
+
+    age = st.number_input("Patient Age (Years)", min_value=0, max_value=120, value=30, step=1)
+    allergies = st.text_input(
+        "Known Drug Allergies",
+        placeholder="e.g., Penicillin, Sulfa, Ibuprofen, None"
+    )
+    pregnancy_status = st.selectbox(
+        "Pregnancy / Breastfeeding Status",
+        [
+            "Not Applicable / No",
+            "Pregnant (1st Trimester)",
+            "Pregnant (2nd Trimester)",
+            "Pregnant (3rd Trimester)",
+            "Breastfeeding / Lactating"
+        ]
+    )
+
+    st.divider()
     st.warning(
         "**Medical Disclaimer:** For informational purposes only. "
         "Always consult a doctor or pharmacist before changing medications."
     )
 
-col1, col2 = st.columns(2)
-with col1:
+# Step 1: Required Language Selection First
+st.subheader("🌐 Step 1: Choose Your Preferred Language")
+selected_language = st.selectbox(
+    "Select the language for your safety report, schedule, and instructions:",
+    [
+        "Select a language...",
+        "English",
+        "Kannada (ಕನ್ನಡ)",
+        "Hindi (हिन्दी)",
+        "Tamil (தமிழ்)",
+        "Telugu (తెలుగు)",
+        "Malayalam (മലയാളം)",
+        "Marathi (मराठी)",
+        "Bengali (বাংলা)"
+    ]
+)
+
+st.divider()
+
+# Step 2: Prescription & Drug Interaction Checker (Text, Upload, or Camera)
+st.subheader("📄 Step 2: Enter or Capture Prescription")
+tab_text, tab_upload, tab_camera = st.tabs([
+    "✍️ Type Medicines",
+    "📁 Upload File (PDF / Image)",
+    "📸 Take Photo with Camera"
+])
+
+with tab_text:
     text_input = st.text_area(
-        "Option 1: Enter Medicines & Dosages",
-        placeholder="Example:\n1. Dolo 650mg - thrice a day\n2. Sumo Tablet - twice a day",
-        height=180
+        "Enter Medicines & Dosages",
+        placeholder="Example:\n1. Tab. Augmentin 625 Duo - 1-0-1 after food\n2. Tab. Gelusil - 1-1-1 before food\n3. Tab. Dolo 650 - SOS for fever",
+        height=160
     )
 
-with col2:
+with tab_upload:
     uploaded_files = st.file_uploader(
-        "Option 2: Upload Prescription (PNG, JPG, PDF)",
+        "Upload Prescription (PNG, JPG, PDF)",
         type=["png", "jpg", "jpeg", "pdf"],
         accept_multiple_files=True
     )
 
+with tab_camera:
+    enable_cam = st.checkbox("Turn on Camera to snap prescription")
+    camera_photo = st.camera_input("Capture clear photo of prescription") if enable_cam else None
+
+st.write("")
+
 if st.button("Analyze Prescription", type="primary", use_container_width=True):
-    if not api_key:
-        st.error("Server configuration error: API key is not set in Streamlit Secrets.")
-    elif not text_input.strip() and not uploaded_files:
-        st.warning("Please enter at least one medicine or upload a file.")
+    if selected_language == "Select a language...":
+        st.warning("Please select your preferred language in Step 1 before analyzing.")
+    elif not api_key:
+        st.error("Server configuration error: API key is not configured in Streamlit Secrets.")
+    elif not text_input.strip() and not uploaded_files and camera_photo is None:
+        st.warning("Please type medicines, upload a file, or capture a photo first.")
     else:
-        with st.spinner("Analyzing medicines and safety risks..."):
+        with st.spinner(f"Analyzing prescription and generating report in {selected_language}..."):
             try:
-                report = analyze_prescription(api_key, text_input, uploaded_files)
+                report = analyze_prescription(
+                    api_key=api_key,
+                    language=selected_language,
+                    age=age,
+                    allergies=allergies,
+                    pregnancy_status=pregnancy_status,
+                    text_input=text_input,
+                    uploaded_files=uploaded_files,
+                    camera_photo=camera_photo
+                )
 
                 st.divider()
+
+                # Plain-Language Summary
                 st.subheader("📋 Plain-Language Summary")
                 st.info(report.patient_summary)
 
+                # Patient Context Alerts (Age, Allergy, Pregnancy)
+                if report.patient_context_alerts:
+                    st.subheader("🚨 Patient-Specific Safety Alerts (Age / Allergy / Pregnancy)")
+                    for alert in report.patient_context_alerts:
+                        st.error(f"**Safety Alert:** {alert}")
+
+                # 1. Drug Interactions, Duplicate Ingredients & Dosage Warnings
+                st.subheader("1️⃣ Drug Interaction & Dosage Safety Check")
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    st.markdown("### ⚠️ Drug Interactions")
+                    st.markdown("#### ⚠️ Drug Interactions")
                     if report.drug_interactions:
                         for item in report.drug_interactions:
                             badge = "🔴" if item.severity.lower() == "severe" else "🟠"
@@ -167,7 +267,7 @@ if st.button("Analyze Prescription", type="primary", use_container_width=True):
                         st.success("No major drug-drug interactions detected.")
 
                 with c2:
-                    st.markdown("### 👯 Duplicate Ingredients")
+                    st.markdown("#### 👯 Duplicate Ingredients")
                     if report.duplicate_ingredients:
                         for dup in report.duplicate_ingredients:
                             st.warning(f"**Duplicate Alert:** {dup}")
@@ -175,19 +275,38 @@ if st.button("Analyze Prescription", type="primary", use_container_width=True):
                         st.success("No duplicate active ingredients found.")
 
                 with c3:
-                    st.markdown("### ⚖️ Dosage Warnings")
+                    st.markdown("#### ⚖️ Dosage Warnings")
                     if report.dosage_warnings:
                         for warn in report.dosage_warnings:
                             st.warning(f"**Dosage Note:** {warn}")
                     else:
                         st.success("No immediate dosage red flags detected.")
 
-                st.subheader("🔍 Medicine Breakdown (Jargon Translated)")
+                st.divider()
+
+                # 2. Daily Pill Schedule & Timing Chart
+                st.subheader("2️⃣ Daily Pill Schedule & Timing Chart")
+                if report.daily_pill_schedule:
+                    schedule_rows = [
+                        {
+                            "Medicine": item.medicine_name,
+                            "🌅 Morning": item.morning,
+                            "☀️ Afternoon": item.afternoon,
+                            "🌙 Night": item.night,
+                            "🍽️ Food & Spacing Instructions": item.food_and_spacing_note,
+                        }
+                        for item in report.daily_pill_schedule
+                    ]
+                    st.table(schedule_rows)
+
+                st.divider()
+
+                # 3. Generic Medicine & Jan Aushadhi Alternatives
+                st.subheader("3️⃣ Generic Medicine & Jan Aushadhi Alternatives")
                 for med in report.extracted_medicines:
                     title = f"**{med.brand_or_written_name}** — *{med.prescribed_dosage}*"
-                    ingredients = ", ".join(med.active_ingredients)
                     with st.expander(title, expanded=True):
-                        st.write(f"**Active Ingredients:** {ingredients}")
+                        st.success(f"**Generic / Jan Aushadhi Composition:** {med.generic_jan_aushadhi_name}")
                         st.write(f"**What it does:** {med.plain_language_purpose}")
 
             except Exception as e:
